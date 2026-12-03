@@ -28,6 +28,9 @@ Then train the multimodal model:
 
 ```bash
 python -m sigma_model.train_multimodal --manifest data/vision/train.jsonl --image-root data/vision --steps 1000 --batch-size 1 --seq-len 256 --output artifacts/sigma-0.1b-vision.pt
+
+# Optional: continue from an existing trained text checkpoint
+python -m sigma_model.train_multimodal --manifest data/vision/train.jsonl --image-root data/vision --init-checkpoint artifacts/sigma-0.1b.pt --output artifacts/sigma-0.1b-vision.pt
 ```
 
 The resulting checkpoint includes `vision_trained: true`. Evaluate it on held-out images and OCR benchmarks before deploying it. Training from scratch requires substantial GPU compute and high-quality image/caption pairs; a tiny sample is only a smoke test, not useful model training.
