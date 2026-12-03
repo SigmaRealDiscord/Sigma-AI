@@ -17,7 +17,7 @@ The model now includes a native trainable patch-based RGB vision encoder. It con
 
 **Adding the encoder does not mean it already understands images.** The vision weights start randomly and must be trained on a large, diverse, legally usable image/text dataset. Until a checkpoint containing `vision_trained: true` is installed, the API deliberately rejects image interpretation instead of inventing descriptions.
 
-Prepare a JSONL manifest with one image/text pair per line:
+Prepare a JSONL manifest with one image/text pair per line. For OCR training, include the exact visible text in the `text` field alongside a concise image description:
 
 ```json
 {"image":"images/cat-001.jpg","text":"A cat sitting on a chair."}
