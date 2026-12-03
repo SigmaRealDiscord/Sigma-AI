@@ -1,32 +1,46 @@
 # Sigma-0.1B
 
-Sigma-0.1B is the planned original text-only language model for Sigma AI. The implementation here is a **training prototype**, not a trained assistant yet.
+Sigma-0.1B is an original decoder-only Transformer being developed from random initialization. It is a research prototype, not a trained production assistant.
 
-## Independence
+## Text training
 
-- The Transformer is initialized randomly by this repository's code.
-- No third-party pretrained model or pretrained weights are downloaded.
-- The tokenizer is a local UTF-8 byte tokenizer; it can represent text from any language, but is less token-efficient than a learned multilingual tokenizer.
-- Training data must be supplied by the project owner and must be legally usable. Do not commit private, copyrighted, or personal data to the repository.
-
-## Prepare data
-
-Put clean, permissioned `.txt` files under `data/train/`. Keep a record of each source, language, license, and processing method. Balance languages deliberately; merely including 100 languages does not make model quality equal across them.
-
-## Install training dependencies
+Place clean, permissioned `.txt` files under `data/train/`, then run:
 
 ```bash
 pip install -r requirements-training.txt
-```
-
-## Train from scratch
-
-```bash
 python -m sigma_model.train --data data/train --steps 1000 --batch-size 2 --seq-len 512
 ```
 
-The first run initializes random weights. It does not resume or import another model. The default checkpoint is written to `artifacts/sigma-0.1b.pt`; checkpoints are intentionally excluded from Git.
+## Vision architecture
 
-## Important limitations
+The model now includes a native trainable patch-based RGB vision encoder. It converts 224x224 images into visual patch tokens that are prepended to the text sequence. The same Transformer learns to generate text while attending to those visual tokens. No external pretrained vision model is downloaded.
 
-This starter has a byte tokenizer and a basic decoder-only Transformer. It is not yet instruction-tuned, evaluated, safety-tuned, or competitive with large assistant models. A 100M-parameter model trained on a small corpus will produce poor results. Training requires substantial compute; a free web worker is not a substitute for GPU training. Start with a small experiment, verify loss decreases, then plan a properly licensed multilingual corpus and GPU budget.
+**Adding the encoder does not mean it already understands images.** The vision weights start randomly and must be trained on a large, diverse, legally usable image/text dataset. Until a checkpoint containing `vision_trained: true` is installed, the API deliberately rejects image interpretation instead of inventing descriptions.
+
+Prepare a JSONL manifest with one image/text pair per line:
+
+```json
+{"image":"images/cat-001.jpg","text":"A cat sitting on a chair."}
+{"image":"images/street-001.jpg","text":"A city street with shops and parked cars."}
+```
+
+Then train the multimodal model:
+
+```bash
+python -m sigma_model.train_multimodal --manifest data/vision/train.jsonl --image-root data/vision --steps 1000 --batch-size 1 --seq-len 256 --output artifacts/sigma-0.1b-vision.pt
+```
+
+The resulting checkpoint includes `vision_trained: true`. Evaluate it on held-out images and OCR benchmarks before deploying it. Training from scratch requires substantial GPU compute and high-quality image/caption pairs; a tiny sample is only a smoke test, not useful model training.
+
+## Supported app uploads
+
+- Images: PNG, JPEG, WEBP (up to 3 images per request).
+- Documents: PDF, DOCX, XLSX.
+- Text and source: TXT, Markdown, CSV, Python, JavaScript/TypeScript, Java/Kotlin, JSON, YAML, HTML, CSS, SQL, XML, shell and log files.
+- Up to 5 files per request, 20 MB each. Uploaded bytes are processed in memory and are not stored as permanent file attachments. Extracted text is saved in chat history; image pixels are only available during the upload turn.
+
+Scanned PDFs are not OCR'd by the document reader yet; upload the page as an image after the vision checkpoint is trained.
+
+## Data and safety
+
+Use only data you have permission to train on. Do not commit private user files, personal data, copyrighted corpora without rights, or model checkpoints to Git. Keep a source/license manifest and evaluate privacy, bias, hallucinations, and OCR accuracy before release.
