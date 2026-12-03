@@ -6,11 +6,12 @@ from urllib.parse import urlparse
 
 import requests
 
-_ENDPOINT = "https://api.tavily.com/search"
+_FIRECRAWL_ENDPOINT = "https://api.firecrawl.dev/v2/search"
+_TAVILY_ENDPOINT = "https://api.tavily.com/search"
 _CACHE: dict[str, tuple[float, dict]] = {}
 _CACHE_TTL = 300
 _MAX_QUERY = 500
-_MAX_SNIPPET = 1800
+_MAX_SNIPPET = 5000
 
 
 def should_search(query: str) -> bool:
@@ -29,24 +30,74 @@ def should_search(query: str) -> bool:
     return any(item in text for item in triggers)
 
 
-def search_web(query: str, max_results: int = 5) -> dict:
-    api_key = os.getenv("TAVILY_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError("Web Search is not configured. Add TAVILY_API_KEY to the Sigma-AI Render environment.")
-    clean_query = " ".join((query or "").split())[:_MAX_QUERY]
-    if not clean_query:
-        raise ValueError("A search query is required.")
-    cache_key = clean_query.casefold()
-    now = time.monotonic()
-    cached = _CACHE.get(cache_key)
-    if cached and now - cached[0] < _CACHE_TTL:
-        return cached[1]
+def _clean_result(item: dict) -> dict | None:
+    url = str(item.get("url", "")).strip()
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+    content = (
+        item.get("markdown")
+        or item.get("content")
+        or item.get("description")
+        or item.get("snippet")
+        or item.get("text")
+        or ""
+    )
+    if isinstance(content, dict):
+        content = content.get("markdown") or content.get("content") or ""
+    return {
+        "title": str(item.get("title") or metadata.get("title") or "Source")[:240],
+        "url": url[:1500],
+        "content": str(content)[:_MAX_SNIPPET],
+        "published_date": str(item.get("publishedDate") or item.get("published_date") or metadata.get("publishedTime") or "")[:40],
+    }
 
+
+def _firecrawl_search(query: str, max_results: int) -> dict:
+    api_key = os.getenv("FIRECRAWL_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("FIRECRAWL_API_KEY is not configured.")
     response = requests.post(
-        _ENDPOINT,
+        _FIRECRAWL_ENDPOINT,
         headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
         json={
-            "query": clean_query,
+            "query": query,
+            "limit": max(1, min(int(max_results), 5)),
+            "scrapeOptions": {"formats": [{"type": "markdown"}]},
+        },
+        timeout=(8, 60),
+    )
+    if response.status_code == 401:
+        raise RuntimeError("Firecrawl rejected FIRECRAWL_API_KEY. Check the key in Render.")
+    if response.status_code == 402:
+        raise RuntimeError("Firecrawl usage or credit limit reached. Check the Firecrawl plan.")
+    if response.status_code == 429:
+        raise RuntimeError("Firecrawl rate limit reached. Try again later.")
+    response.raise_for_status()
+    payload = response.json()
+    if payload.get("success") is False:
+        raise RuntimeError("Firecrawl search failed: " + str(payload.get("error") or "Unknown API error")[:300])
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    raw_results = data.get("web") or payload.get("web") or payload.get("results") or []
+    results = []
+    for item in raw_results[:5]:
+        if isinstance(item, dict):
+            cleaned = _clean_result(item)
+            if cleaned:
+                results.append(cleaned)
+    return {"query": query, "provider": "Firecrawl", "results": results}
+
+
+def _tavily_search(query: str, max_results: int) -> dict:
+    api_key = os.getenv("TAVILY_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("Neither Firecrawl nor Tavily is configured. Add FIRECRAWL_API_KEY to the Sigma-AI Render environment.")
+    response = requests.post(
+        _TAVILY_ENDPOINT,
+        headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
+        json={
+            "query": query,
             "search_depth": "basic",
             "topic": "general",
             "max_results": max(1, min(int(max_results), 5)),
@@ -56,24 +107,36 @@ def search_web(query: str, max_results: int = 5) -> dict:
         timeout=(5, 25),
     )
     if response.status_code == 401:
-        raise RuntimeError("Web Search API rejected TAVILY_API_KEY. Check the key in Render.")
+        raise RuntimeError("Tavily rejected TAVILY_API_KEY. Check the key in Render.")
     if response.status_code == 429:
-        raise RuntimeError("Web Search rate limit reached. Try again later.")
+        raise RuntimeError("Tavily rate limit reached. Try again later.")
     response.raise_for_status()
     payload = response.json()
     results = []
     for item in payload.get("results", [])[:5]:
-        url = str(item.get("url", "")).strip()
-        parsed = urlparse(url)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            continue
-        results.append({
-            "title": str(item.get("title", "Source"))[:240],
-            "url": url[:1500],
-            "content": str(item.get("content", ""))[:_MAX_SNIPPET],
-            "published_date": str(item.get("published_date", ""))[:40],
-        })
-    result = {"query": clean_query, "results": results}
+        cleaned = _clean_result(item)
+        if cleaned:
+            results.append(cleaned)
+    return {"query": query, "provider": "Tavily", "results": results}
+
+
+def search_web(query: str, max_results: int = 5) -> dict:
+    clean_query = " ".join((query or "").split())[:_MAX_QUERY]
+    if not clean_query:
+        raise ValueError("A search query is required.")
+    cache_key = clean_query.casefold()
+    now = time.monotonic()
+    cached = _CACHE.get(cache_key)
+    if cached and now - cached[0] < _CACHE_TTL:
+        return cached[1]
+
+    # Firecrawl is the preferred provider. Tavily remains available as a
+    # compatibility fallback only when Firecrawl has not been configured.
+    if os.getenv("FIRECRAWL_API_KEY", "").strip():
+        result = _firecrawl_search(clean_query, max_results)
+    else:
+        result = _tavily_search(clean_query, max_results)
+
     _CACHE[cache_key] = (now, result)
     if len(_CACHE) > 200:
         for key, value in list(_CACHE.items()):
