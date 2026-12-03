@@ -131,8 +131,15 @@ class SigmaModel(nn.Module):
     @torch.no_grad()
     def generate(self, input_ids, max_new_tokens=256, temperature=0.8, top_k=40, image_pixels=None):
         self.eval()
+        image_count = 0
+        if image_pixels is not None:
+            image_count = image_pixels.shape[1] if image_pixels.ndim == 5 else 1
+        image_tokens = image_count * self.vision_encoder.patch_count
+        text_context = self.config.max_seq_len - image_tokens
+        if text_context < 2:
+            raise ValueError("Image patches exceed the model context window")
         for _ in range(max_new_tokens):
-            context = input_ids[:, -self.config.max_seq_len:]
+            context = input_ids[:, -text_context:]
             logits, _ = self(context, image_pixels=image_pixels)
             next_logits = logits[:, -1, :] / max(temperature, 1e-5)
             if top_k > 0:
