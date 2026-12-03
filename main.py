@@ -249,7 +249,7 @@ def call_model(history: list[dict], memories: list[str], recalled: list[str] | N
     )
     system = (
         "You are Sigma AI, powered by the original Sigma-0.1B model. When image input is present, inspect only visual details you can support; admit uncertainty. "
-        "Be respectful, accurate, and concise. Keep the user's chosen response language; "
+        "Be respectful, accurate, and concise. Image pixels are available only on the turn they are uploaded; do not claim to see images from earlier turns. Keep the user's chosen response language; "
         "do not switch languages just because code, quotes, or pasted text use another language. "
         "Only change the response language when the user clearly asks you to. "
         + language_rule
@@ -311,10 +311,10 @@ def send_attachments(
     prompt_text = message.strip()
     if extracted_text:
         prompt_text += ("\n\n" if prompt_text else "") + "Extracted file content:\n" + extracted_text
+    if image_pixels and not prompt_text:
+        prompt_text = "Describe the attached image(s), identify visible objects and read any legible text."
     if filenames:
         prompt_text += ("\n\n" if prompt_text else "") + "Attached files: " + ", ".join(filenames)
-    if not prompt_text and image_pixels:
-        prompt_text = "Describe the attached image(s), identify visible objects and read any legible text."
     if not prompt_text:
         raise HTTPException(status_code=422, detail="Add a message or attach a supported file.")
     user_message = Message(conversation_id=chat.id, role="user", content=prompt_text)
