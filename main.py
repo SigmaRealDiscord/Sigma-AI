@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from typing import Generator
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile, File, Form
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr, Field
@@ -21,6 +21,7 @@ from sigma_app.emailer import send_verification_email
 from sigma_app.models import User, EmailVerification, Conversation, Message, Memory
 from sigma_app.developer_routes import router as developers_router
 from sigma_app.ai_engine import generate_text
+from sigma_app.file_reader import read_attachments
 from sigma_app.security import (
     create_access_token, hash_password, verify_password,
     new_verification_token, hash_token, read_access_token,
@@ -238,7 +239,7 @@ def retrieve_older_messages(db: Session, user_id: int, query: str, exclude_ids: 
     return [item[2] for item in scored[:8]]
 
 
-def call_model(history: list[dict], memories: list[str], recalled: list[str] | None = None, response_language: str = "auto") -> str:
+def call_model(history: list[dict], memories: list[str], recalled: list[str] | None = None, response_language: str = "auto", image_pixels=None) -> str:
     memory_text = "\n".join(f"- {item}" for item in memories)
     recalled_text = "\n".join("- " + item for item in (recalled or []))
     language_rule = (
@@ -247,7 +248,7 @@ def call_model(history: list[dict], memories: list[str], recalled: list[str] | N
         else "Infer the user's normal conversation language from context, not from code or quotations. "
     )
     system = (
-        "You are Sigma AI, a text-only assistant powered by the original Sigma-0.1B model. "
+        "You are Sigma AI, powered by the original Sigma-0.1B model. When image input is present, inspect only visual details you can support; admit uncertainty. "
         "Be respectful, accurate, and concise. Keep the user's chosen response language; "
         "do not switch languages just because code, quotes, or pasted text use another language. "
         "Only change the response language when the user clearly asks you to. "
@@ -257,7 +258,7 @@ def call_model(history: list[dict], memories: list[str], recalled: list[str] | N
         + "\n\nRelevant older conversation excerpts:\n" + (recalled_text or "(none)")
     )
     try:
-        return generate_text(history, system_prompt=system)
+        return generate_text(history, system_prompt=system, image_pixels=image_pixels)
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -288,6 +289,58 @@ def send_message(chat_id: int, data: ChatInput, user: User = Depends(get_user), 
     chat.updated_at = datetime.now(timezone.utc)
     db.commit()
     return {"answer": answer}
+
+
+@app.post("/api/chats/{chat_id}/attachments")
+def send_attachments(
+    chat_id: int,
+    message: str = Form(default=""),
+    files: list[UploadFile] = File(...),
+    user: User = Depends(get_user),
+    db: Session = Depends(get_db),
+):
+    chat = db.scalar(select(Conversation).where(
+        Conversation.id == chat_id, Conversation.user_id == user.id
+    ))
+    if not chat:
+        raise HTTPException(status_code=404, detail="Chat not found.")
+    try:
+        extracted_text, image_pixels, filenames = read_attachments(files)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    prompt_text = message.strip()
+    if extracted_text:
+        prompt_text += ("\n\n" if prompt_text else "") + "Extracted file content:\n" + extracted_text
+    if filenames:
+        prompt_text += ("\n\n" if prompt_text else "") + "Attached files: " + ", ".join(filenames)
+    if not prompt_text and image_pixels:
+        prompt_text = "Describe the attached image(s), identify visible objects and read any legible text."
+    if not prompt_text:
+        raise HTTPException(status_code=422, detail="Add a message or attach a supported file.")
+    user_message = Message(conversation_id=chat.id, role="user", content=prompt_text)
+    db.add(user_message)
+    db.flush()
+    recent_rows = db.scalars(
+        select(Message).where(Message.conversation_id == chat.id)
+        .order_by(Message.id.desc()).limit(100)
+    ).all()
+    history = [{"role": row.role, "content": _display_content(row.content)} for row in reversed(recent_rows)]
+    memories = db.scalars(
+        select(Memory).where(Memory.user_id == user.id)
+        .order_by(Memory.created_at.desc()).limit(50)
+    ).all()
+    recalled = retrieve_older_messages(db, user.id, prompt_text, {row.id for row in recent_rows})
+    try:
+        answer = call_model(history, [item.content for item in memories], recalled, "auto", image_pixels)
+    except Exception:
+        db.rollback()
+        raise
+    db.add(Message(conversation_id=chat.id, role="assistant", content=answer))
+    if chat.title == "New chat":
+        chat.title = (message.strip() or filenames[0])[:60]
+    chat.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return {"answer": answer, "files": filenames}
 
 
 @app.patch("/api/chats/{chat_id}")
