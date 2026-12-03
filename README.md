@@ -1,12 +1,12 @@
 # Sigma AI
 
-Sigma AI is a standalone, text-only assistant application. The repository also contains the separate Sigma Developers portal and the original Sigma-0.1B model training code.
+Sigma AI is a standalone assistant application with a custom Sigma-0.1B text model and a native multimodal vision-development path. The repository also contains the separate Sigma Developers portal. Image understanding requires a trained multimodal checkpoint; the encoder and training pipeline are now included, but the checkpoint is not yet trained.
 
 ## Project structure
 
 - `main.py` — FastAPI application and chat history.
 - `sigma_app/` — account registration, email verification, chat history, memory, Developer portal, API-key management.
-- `sigma_model/` — custom decoder-only Transformer, UTF-8 byte tokenizer, and from-scratch training script.
+- `sigma_model/` — custom decoder-only Transformer, UTF-8 byte tokenizer, native image patch encoder, and text/multimodal training scripts.
 - `sigma_app/developers.html` — separate Sigma Developers web portal at `/developers`.
 
 ## Sigma-0.1B status
