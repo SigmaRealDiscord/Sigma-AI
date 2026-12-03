@@ -12,6 +12,8 @@ class SigmaConfig:
     ffn_dim: int = 3328
     max_seq_len: int = 1024
     dropout: float = 0.0
+    image_size: int = 224
+    vision_patch_size: int = 16
 
     def to_dict(self):
         return asdict(self)
