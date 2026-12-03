@@ -6,3 +6,4 @@ itsdangerous>=2.2
 email-validator>=2.2
 torch>=2.4,<3.0
 requests>=2.32,<3.0
+python-multipart>=0.0.9,<1.0\npypdf>=5.0,<7.0\npython-docx>=1.1,<2.0\nopenpyxl>=3.1,<4.0\nPillow>=10.0,<13.0\n
