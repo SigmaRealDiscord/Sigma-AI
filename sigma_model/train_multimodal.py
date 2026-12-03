@@ -10,7 +10,7 @@ from torch.optim import AdamW
 
 from sigma_model.config import SigmaConfig
 from sigma_model.model import SigmaModel
-from sigma_model.tokenizer import BOS, EOS, PAD, SigmaTokenizer
+from sigma_model.tokenizer import PAD, SigmaTokenizer
 
 
 def load_examples(manifest: Path, root: Path):
@@ -45,6 +45,7 @@ def main():
     parser.add_argument("--seq-len", type=int, default=256)
     parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--output", default="artifacts/sigma-0.1b-vision.pt")
+    parser.add_argument("--init-checkpoint", default=None, help="Optional existing Sigma text checkpoint to continue training from.")
     args = parser.parse_args()
 
     torch.manual_seed(42)
@@ -52,7 +53,16 @@ def main():
     config = SigmaConfig(max_seq_len=args.seq_len + (224 // 16) ** 2)
     tokenizer = SigmaTokenizer()
     rows = load_examples(Path(args.manifest), Path(args.image_root))
-    model = SigmaModel(config).to(device)
+    model = SigmaModel(config)
+    if args.init_checkpoint:
+        initial = torch.load(args.init_checkpoint, map_location="cpu", weights_only=False)
+        initial_state = dict(initial["model"])
+        current_state = model.state_dict()
+        if "position_embedding.weight" in initial_state and initial_state["position_embedding.weight"].shape != current_state["position_embedding.weight"].shape:
+            initial_state.pop("position_embedding.weight")
+        model.load_state_dict(initial_state, strict=False)
+        print("Initialized from existing Sigma checkpoint; new visual weights start from random initialization.")
+    model = model.to(device)
     parameters = sum(p.numel() for p in model.parameters())
     print(f"Training Sigma-0.1B Vision | parameters={parameters:,} | device={device} | pairs={len(rows)}")
     optimizer = AdamW(model.parameters(), lr=args.lr, weight_decay=0.1)
