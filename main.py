@@ -311,8 +311,9 @@ def send_attachments(
     prompt_text = message.strip()
     if extracted_text:
         prompt_text += ("\n\n" if prompt_text else "") + "Extracted file content:\n" + extracted_text
-    if image_pixels and not prompt_text:
-        prompt_text = "Describe the attached image(s), identify visible objects and read any legible text."
+    if image_pixels and not message.strip():
+        prompt_text += ("\n\n" if prompt_text else "") + "Inspect the attached image(s), describe visible content, and transcribe legible text."
+
     if filenames:
         prompt_text += ("\n\n" if prompt_text else "") + "Attached files: " + ", ".join(filenames)
     if not prompt_text:
