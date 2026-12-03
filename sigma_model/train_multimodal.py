@@ -59,7 +59,11 @@ def main():
         initial_state = dict(initial["model"])
         current_state = model.state_dict()
         if "position_embedding.weight" in initial_state and initial_state["position_embedding.weight"].shape != current_state["position_embedding.weight"].shape:
-            initial_state.pop("position_embedding.weight")
+            old_positions = initial_state["position_embedding.weight"]
+            resized_positions = current_state["position_embedding.weight"].clone()
+            shared_positions = min(old_positions.shape[0], resized_positions.shape[0])
+            resized_positions[:shared_positions] = old_positions[:shared_positions]
+            initial_state["position_embedding.weight"] = resized_positions
         model.load_state_dict(initial_state, strict=False)
         print("Initialized from existing Sigma checkpoint; new visual weights start from random initialization.")
     model = model.to(device)
