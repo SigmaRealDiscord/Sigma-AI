@@ -4,6 +4,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from .config import SigmaConfig
+from .vision import VisionEncoder
 
 
 class RMSNorm(nn.Module):
@@ -65,12 +66,15 @@ class DecoderBlock(nn.Module):
 
 
 class SigmaModel(nn.Module):
-    """Decoder-only Transformer initialized from random weights."""
+    """Decoder-only Transformer with an optional trainable visual patch encoder."""
     def __init__(self, config: SigmaConfig):
         super().__init__()
         self.config = config
         self.token_embedding = nn.Embedding(config.vocab_size, config.d_model)
         self.position_embedding = nn.Embedding(config.max_seq_len, config.d_model)
+        self.vision_encoder = VisionEncoder(
+            config.d_model, config.image_size, config.vision_patch_size
+        )
         self.blocks = nn.ModuleList([DecoderBlock(config) for _ in range(config.n_layers)])
         self.final_norm = RMSNorm(config.d_model)
         self.lm_head = nn.Linear(config.d_model, config.vocab_size, bias=False)
@@ -84,26 +88,52 @@ class SigmaModel(nn.Module):
         elif isinstance(module, nn.Embedding):
             nn.init.normal_(module.weight, mean=0.0, std=0.02)
 
-    def forward(self, input_ids, targets=None):
-        batch, length = input_ids.shape
+    def _image_prefix(self, image_pixels, batch_size, device):
+        if image_pixels is None:
+            return None
+        if image_pixels.ndim == 4:
+            image_pixels = image_pixels.unsqueeze(1)
+        if image_pixels.ndim != 5:
+            raise ValueError("Images must have shape [batch, images, 3, height, width]")
+        if image_pixels.shape[0] != batch_size:
+            raise ValueError("Image batch size must match text batch size")
+        batch, image_count, channels, height, width = image_pixels.shape
+        flat = image_pixels.reshape(batch * image_count, channels, height, width)
+        patches = self.vision_encoder(flat)
+        return patches.reshape(batch, image_count * patches.shape[1], self.config.d_model).to(device)
+
+    def forward(self, input_ids, targets=None, image_pixels=None):
+        batch, text_length = input_ids.shape
+        image_prefix = self._image_prefix(image_pixels, batch, input_ids.device)
+        text_embeddings = self.token_embedding(input_ids)
+        if image_prefix is not None:
+            x = torch.cat((image_prefix, text_embeddings), dim=1)
+        else:
+            x = text_embeddings
+        length = x.shape[1]
         if length > self.config.max_seq_len:
-            raise ValueError("Input is longer than Sigma context window")
+            raise ValueError("Input plus image patches exceeds Sigma context window")
         positions = torch.arange(length, device=input_ids.device).unsqueeze(0)
-        x = self.token_embedding(input_ids) + self.position_embedding(positions)
+        x = x + self.position_embedding(positions)
         for block in self.blocks:
             x = block(x)
         logits = self.lm_head(self.final_norm(x))
+        logits = logits[:, -text_length:, :]
         loss = None
         if targets is not None:
-            loss = F.cross_entropy(logits.reshape(-1, logits.size(-1)), targets.reshape(-1))
+            loss = F.cross_entropy(
+                logits.reshape(-1, logits.size(-1)),
+                targets.reshape(-1),
+                ignore_index=-100,
+            )
         return logits, loss
 
     @torch.no_grad()
-    def generate(self, input_ids, max_new_tokens=256, temperature=0.8, top_k=40):
+    def generate(self, input_ids, max_new_tokens=256, temperature=0.8, top_k=40, image_pixels=None):
         self.eval()
         for _ in range(max_new_tokens):
             context = input_ids[:, -self.config.max_seq_len:]
-            logits, _ = self(context)
+            logits, _ = self(context, image_pixels=image_pixels)
             next_logits = logits[:, -1, :] / max(temperature, 1e-5)
             if top_k > 0:
                 values, _ = torch.topk(next_logits, min(top_k, next_logits.size(-1)))
