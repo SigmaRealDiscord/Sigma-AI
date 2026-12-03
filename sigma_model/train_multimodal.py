@@ -49,7 +49,7 @@ def main():
 
     torch.manual_seed(42)
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    config = SigmaConfig(max_seq_len=args.seq_len)
+    config = SigmaConfig(max_seq_len=args.seq_len + (224 // 16) ** 2)
     tokenizer = SigmaTokenizer()
     rows = load_examples(Path(args.manifest), Path(args.image_root))
     model = SigmaModel(config).to(device)
