@@ -48,7 +48,12 @@ def generate_text(
     # blindly truncating the left side of the combined prompt. The old code
     # sliced the final token list from the end, which often removed the entire
     # system prompt and therefore all web-search instructions/results.
-    max_input_tokens = model.config.max_seq_len - 1  # reserve BOS
+    image_prefix_tokens = (
+        len(image_pixels) * model.vision_encoder.patch_count if image_pixels else 0
+    )
+    max_input_tokens = model.config.max_seq_len - image_prefix_tokens - 1  # reserve BOS and image patches
+    if max_input_tokens < 2:
+        raise RuntimeError("The selected model context is too small for these images.")
     system_ids = tokenizer.encode("System: " + system_prompt, add_special_tokens=False)
 
     # Reserve most of the context for system instructions and search evidence.
@@ -96,9 +101,6 @@ def generate_text(
         conversation_ids = conversation_ids[overflow:]
     ids = system_ids + conversation_ids + assistant_ids
     input_ids = torch.tensor([[BOS] + ids], dtype=torch.long)
-    image_prefix_tokens = (
-        len(image_pixels) * model.vision_encoder.patch_count if image_pixels else 0
-    )
     if input_ids.shape[1] + image_prefix_tokens > model.config.max_seq_len:
         raise RuntimeError("The selected model context is too small for these images.")
     image_batch = None
