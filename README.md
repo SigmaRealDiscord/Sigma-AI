@@ -73,3 +73,8 @@ There is no third-party AI provider key in this design. API keys authorize acces
 ## Important deployment note
 
 A roughly 100M-parameter model needs substantial RAM and compute for inference, and training requires much more GPU compute. A normal lightweight web worker is not a training cluster. Keep the web/API service and model training/inference capacity separate if the chosen host cannot run the model. No trained weights are committed to this repository.
+
+
+## Multimodal development
+
+Sigma-0.1B now includes a native patch-based vision encoder and a paired image/text training entry point. See `sigma_model/README.md` for the dataset format, training command, supported app uploads, and the requirement to install a trained multimodal checkpoint before image interpretation is enabled.
