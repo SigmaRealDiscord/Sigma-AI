@@ -11,7 +11,7 @@ _TAVILY_ENDPOINT = "https://api.tavily.com/search"
 _CACHE: dict[str, tuple[float, dict]] = {}
 _CACHE_TTL = 300
 _MAX_QUERY = 500
-_MAX_SNIPPET = 5000
+_MAX_SNIPPET = 1600
 
 
 def should_search(query: str) -> bool:
@@ -63,7 +63,7 @@ def _firecrawl_search(query: str, max_results: int) -> dict:
         headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
         json={
             "query": query,
-            "limit": max(1, min(int(max_results), 5)),
+            "limit": max(1, min(int(max_results), 20)),
             "scrapeOptions": {"formats": [{"type": "markdown"}]},
         },
         timeout=(8, 60),
@@ -81,7 +81,7 @@ def _firecrawl_search(query: str, max_results: int) -> dict:
     data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
     raw_results = data.get("web") or payload.get("web") or payload.get("results") or []
     results = []
-    for item in raw_results[:5]:
+    for item in raw_results[:max(1, min(int(max_results), 20))]:
         if isinstance(item, dict):
             cleaned = _clean_result(item)
             if cleaned:
@@ -100,7 +100,7 @@ def _tavily_search(query: str, max_results: int) -> dict:
             "query": query,
             "search_depth": "basic",
             "topic": "general",
-            "max_results": max(1, min(int(max_results), 5)),
+            "max_results": max(1, min(int(max_results), 20)),
             "include_answer": False,
             "include_raw_content": False,
         },
@@ -113,14 +113,14 @@ def _tavily_search(query: str, max_results: int) -> dict:
     response.raise_for_status()
     payload = response.json()
     results = []
-    for item in payload.get("results", [])[:5]:
+    for item in payload.get("results", [])[:max(1, min(int(max_results), 20))]:
         cleaned = _clean_result(item)
         if cleaned:
             results.append(cleaned)
     return {"query": query, "provider": "Tavily", "results": results}
 
 
-def search_web(query: str, max_results: int = 5) -> dict:
+def search_web(query: str, max_results: int = 10) -> dict:
     clean_query = " ".join((query or "").split())[:_MAX_QUERY]
     if not clean_query:
         raise ValueError("A search query is required.")
@@ -130,12 +130,14 @@ def search_web(query: str, max_results: int = 5) -> dict:
     if cached and now - cached[0] < _CACHE_TTL:
         return cached[1]
 
-    # Firecrawl is the preferred provider. Tavily remains available as a
-    # compatibility fallback only when Firecrawl has not been configured.
-    if os.getenv("FIRECRAWL_API_KEY", "").strip():
+    # Prefer Tavily when configured so the user's Tavily key is actually used.
+    # Keep Firecrawl as a fallback for deployments that have not configured Tavily.
+    if os.getenv("TAVILY_API_KEY", "").strip():
+        result = _tavily_search(clean_query, max_results)
+    elif os.getenv("FIRECRAWL_API_KEY", "").strip():
         result = _firecrawl_search(clean_query, max_results)
     else:
-        result = _tavily_search(clean_query, max_results)
+        raise RuntimeError("Neither TAVILY_API_KEY nor FIRECRAWL_API_KEY is configured.")
 
     _CACHE[cache_key] = (now, result)
     if len(_CACHE) > 200:
