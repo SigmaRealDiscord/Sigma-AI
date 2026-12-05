@@ -1,0 +1,87 @@
+name: Train Sigma-0.1B
+
+on:
+  workflow_dispatch:
+    inputs:
+      steps:
+        description: "Training steps"
+        required: true
+        default: "1000"
+        type: string
+      batch_size:
+        description: "Batch size (start with 1 on smaller GPUs)"
+        required: true
+        default: "1"
+        type: string
+      sequence_length:
+        description: "Sequence length"
+        required: true
+        default: "512"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  train:
+    # A GPU runner is required. GitHub-hosted runners do not provide a CUDA GPU.
+    runs-on: [self-hosted, linux, x64, gpu]
+    timeout-minutes: 720
+    steps:
+      - name: Check out Sigma AI
+        uses: actions/checkout@v4
+
+      - name: Verify GPU and training corpus
+        shell: bash
+        run: |
+          set -euo pipefail
+          nvidia-smi
+          DATA_DIR="${SIGMA_TRAIN_DATA_DIR:-/opt/sigma-ai-data/train}"
+          if [ ! -d "$DATA_DIR" ]; then
+            echo "::error::Training data directory not found: $DATA_DIR"
+            exit 1
+          fi
+          FILE_COUNT=$(find "$DATA_DIR" -type f -name '*.txt' | wc -l)
+          TOTAL_BYTES=$(find "$DATA_DIR" -type f -name '*.txt' -printf '%s\n' | awk '{sum += $1} END {print sum+0}')
+          echo "Text files: $FILE_COUNT"
+          echo "Training bytes: $TOTAL_BYTES"
+          if [ "$FILE_COUNT" -eq 0 ] || [ "$TOTAL_BYTES" -lt 1048576 ]; then
+            echo "::error::Add at least 1 MiB of clean, permissioned .txt training data."
+            exit 1
+          fi
+          echo "SIGMA_DATA_DIR=$DATA_DIR" >> "$GITHUB_ENV"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-training.txt
+
+      - name: Install training dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-training.txt
+
+      - name: Train Sigma from random initialization
+        env:
+          STEPS: ${{ inputs.steps }}
+          BATCH_SIZE: ${{ inputs.batch_size }}
+          SEQ_LEN: ${{ inputs.sequence_length }}
+        run: |
+          python -m sigma_model.train \
+            --data "$SIGMA_DATA_DIR" \
+            --steps "$STEPS" \
+            --batch-size "$BATCH_SIZE" \
+            --seq-len "$SEQ_LEN" \
+            --output artifacts/sigma-0.1b.pt
+
+      - name: Upload trained checkpoint
+        uses: actions/upload-artifact@v4
+        with:
+          name: sigma-0.1b-checkpoint
+          path: |
+            artifacts/sigma-0.1b.pt
+            artifacts/tokenizer.json
+          if-no-files-found: error
+          retention-days: 30
